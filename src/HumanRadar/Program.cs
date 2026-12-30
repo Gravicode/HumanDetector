@@ -1,49 +1,47 @@
 ﻿using DFRobot.MicrowaveRadar;
 using GHIElectronics.TinyCLR.Devices.I2c;
-using GHIElectronics.TinyCLR.Devices.Uart;
-using GHIElectronics.TinyCLR.Drivers.BasicGraphics;
 using GHIElectronics.TinyCLR.Drivers.SolomonSystech.SSD1306;
 using GHIElectronics.TinyCLR.Pins;
-using System;
-using System.Collections;
 using System.Diagnostics;
-using System.Text;
 using System.Threading;
 
 namespace HumanRadar
 {
     internal class Program
     {
-        static UartController uart;
-        static byte[] rxBuffer;
-        static SSD1306Controller display;
-        static BasicGraphics graphic;
+        const int RangeMeters = 9;      // sensing distance, up to 9m
+        const int Sensitivity = 7;      // 0-9, higher = more sensitive
+
         static void Main()
         {
             var settings = SSD1306Controller.GetConnectionSettings();
             var controller = I2cController.FromName(SC13048.I2cBus.I2c1);
             var device = controller.GetDevice(settings);
-            display = new SSD1306Controller(device);
-            graphic = new BasicGraphics(128, 64, ColorFormat.OneBpp);
-           
-            MicrowaveRadarModule sensor = new MicrowaveRadarModule(SC13048.UartPort.Uart1);
-            sensor.HumanDetected += (a, b) => {
-                Debug.WriteLine($"human detected: {b}");
-                graphic.Clear();
-                graphic.DrawString("--BMC Human Detector--", 1, 0, 0);
-                graphic.DrawLine(1, 0, 10, 128, 10);
-                graphic.DrawString($"Human Count: {b}", 1, 0, 20);
-               
+            var display = new SSD1306Controller(device);
 
-                display.DrawBufferNative(graphic.Buffer);
+            var sensor = new MicrowaveRadarModule(SC13048.UartPort.Uart1)
+            {
+                ConfirmFrames = 2,      // ignore single-frame false triggers
+                ReleaseDelayMs = 3000,  // keep presence briefly to avoid flicker when someone sits still
             };
-            sensor.detRangeCfg(9);    //Set sensing distance, up to 9m 
-            
-            Thread.Sleep(-1);
+            sensor.PresenceChanged += (s, present) =>
+                Debug.WriteLine(present ? "Human detected" : "Area clear");
 
+            var ui = new RadarDisplay(display, sensor) { RangeText = RangeMeters + "m" };
+            ui.Start();
 
+            var ok = sensor.Configure(RangeMeters, Sensitivity);
+            ui.SetBootResult(ok);
 
+            // Watchdog (sensor firmware can reset itself and come back stopped) + diagnostics heartbeat
+            for (var tick = 1; ; tick++)
+            {
+                Thread.Sleep(1000);
+                sensor.Maintain();
+                if (tick % 10 == 0)
+                    Debug.WriteLine("frames=" + sensor.FrameCount + " raw=" + (sensor.RawPresent ? 1 : 0)
+                        + " present=" + (sensor.IsPresent ? 1 : 0) + " online=" + (sensor.IsOnline() ? 1 : 0));
+            }
         }
-        
     }
 }
